@@ -65,7 +65,9 @@ Pushes to `main` and pull requests run the build and tests. Publishing a GitHub 
 with a version tag such as `v0.1.0` refreshes the device catalog and metadata schemas,
 then builds and deploys that revision to GitHub Pages. Hover over the Harp.Toolkit logo
 to see the deployed release tag. The `github-pages` environment allows release tags
-matching `v*`.
+matching `v*` and scheduled runs from `main`. Once a release exists, an hourly job
+checks the device catalog and schemas and redeploys the latest release if its data
+has changed. The UI keeps that release tag.
 
 The separate Harp.Generators update workflow can open a pull request when a newer package
 appears on NuGet. It is currently disabled.
