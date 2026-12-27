@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using Bonsai.Harp;
-using Harp.WebUsb;
+using BFC.WebUsb;
 
 namespace Harp.Toolkit.Web.Devices;
 
