@@ -43,6 +43,10 @@
       <_Parameter1>HarpGeneratorsVersion</_Parameter1>
       <_Parameter2>$(HarpGeneratorsVersion)</_Parameter2>
     </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(ToolkitVersion)' != ''">
+      <_Parameter1>ToolkitVersion</_Parameter1>
+      <_Parameter2>$(ToolkitVersion)</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
 
 </Project>

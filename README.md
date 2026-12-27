@@ -61,9 +61,11 @@ Tracked in the [`upstream` issues](https://github.com/bruno-f-cruz/harp.toolkit-
 
 ## Automation
 
-The GitHub workflows come from generators-web:
+Pushes to `main` and pull requests run the build and tests. Publishing a GitHub release
+with a version tag such as `v0.1.0` refreshes the device catalog and metadata schemas,
+then builds and deploys that revision to GitHub Pages. Hover over the Harp.Toolkit logo
+to see the deployed release tag. The `github-pages` environment allows release tags
+matching `v*`.
 
-- Every hour, the device list is rebuilt from the whoami registry and the site is redeployed if it changed.
-- Every day, a pull request is opened if a new Harp.Generators release is on NuGet.
-
-They are disabled while the site is deployed by hand (#5).
+The separate Harp.Generators update workflow can open a pull request when a newer package
+appears on NuGet. It is currently disabled.

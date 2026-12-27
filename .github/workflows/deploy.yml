@@ -1,14 +1,12 @@
 name: Build and deploy
 
-# Builds and deploys the site on every push to main. Every hour it also refreshes the device
-# catalog (from the Harp whoami registry) and the metadata schemas, and redeploys only when
-# either changed.
+# Test changes on main and pull requests. Publish the released revision to GitHub Pages.
 on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    - cron: "17 * * * *"
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -26,8 +24,6 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs:
-      changed: ${{ steps.changes.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,11 +32,13 @@ jobs:
           global-json-file: global.json
 
       - name: Refresh device catalog
+        if: github.event_name == 'release'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: dotnet run scripts/UpdateDevices.cs -- "$WWWROOT/devices.json"
 
       - name: Refresh metadata schemas
+        if: github.event_name == 'release'
         run: |
           for name in device registers ios; do
             curl -sSf "https://harp-tech.org/draft-02/schema/$name.json" -o "$WWWROOT/schema/$name.json"
@@ -48,37 +46,21 @@ jobs:
 
       - name: Configure Pages
         id: pages
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'release'
         uses: actions/configure-pages@v5
 
-      # Scheduled runs only redeploy when the catalog or schemas differ from the live site.
-      - name: Compare with deployed site
-        id: changes
-        run: |
-          changed=true
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            changed=false
-            for file in devices.json schema/device.json schema/registers.json schema/ios.json; do
-              if ! curl -sSf "${{ steps.pages.outputs.base_url }}/$file" -o "$RUNNER_TEMP/deployed" ||
-                 ! cmp -s "$RUNNER_TEMP/deployed" "$WWWROOT/$file"; then
-                echo "$file changed"
-                changed=true
-              fi
-            done
-          fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-
       - name: Test
-        if: steps.changes.outputs.changed == 'true'
         run: dotnet test --configuration Release
 
       - name: Publish
-        if: steps.changes.outputs.changed == 'true'
-        run: dotnet publish src/Harp.Toolkit.Web --configuration Release --output publish
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: dotnet publish src/Harp.Toolkit.Web --configuration Release --output publish -p:ToolkitVersion="$RELEASE_TAG"
 
       # Pages may serve the site under a path (/<repository>/), and Jekyll would hide _framework.
       - name: Prepare site for GitHub Pages
-        if: steps.changes.outputs.changed == 'true'
+        if: github.event_name == 'release'
         run: |
           sed -i 's|<base href="/" />|<base href="${{ steps.pages.outputs.base_path }}/" />|' publish/wwwroot/index.html
           touch publish/wwwroot/.nojekyll
@@ -86,14 +68,16 @@ jobs:
           cp publish/wwwroot/index.html publish/wwwroot/404.html
 
       - uses: actions/upload-pages-artifact@v3
-        if: steps.changes.outputs.changed == 'true' && github.event_name != 'pull_request'
+        if: github.event_name == 'release'
         with:
           path: publish/wwwroot
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.changed == 'true'
+    if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: github-pages-deploy
     permissions:
       pages: write
       id-token: write
