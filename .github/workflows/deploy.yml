@@ -1,6 +1,6 @@
 name: Build and deploy
 
-# Builds and deploys the site on every push to main. Every night it also refreshes the device
+# Builds and deploys the site on every push to main. Every hour it also refreshes the device
 # catalog (from the Harp whoami registry) and the metadata schemas, and redeploys only when
 # either changed.
 on:
@@ -8,7 +8,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "17 8 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
