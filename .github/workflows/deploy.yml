@@ -1,14 +1,14 @@
 name: Build and deploy
 
-# Test changes on main and pull requests. Publish the released revision to GitHub Pages.
+# Builds and deploys the site on every push to main. Every night it also refreshes the device
+# catalog (from the Harp whoami registry) and the metadata schemas, and redeploys only when
+# either changed.
 on:
   push:
     branches: [main]
   pull_request:
-  release:
-    types: [published]
   schedule:
-    - cron: "17 * * * *"
+    - cron: "17 8 * * *"
   workflow_dispatch:
 
 permissions:
@@ -27,37 +27,20 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
-      publish: ${{ steps.changes.outputs.publish }}
-      tag: ${{ steps.release.outputs.tag }}
+      changed: ${{ steps.changes.outputs.changed }}
     steps:
-      - name: Resolve release tag
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          tag="$EVENT_TAG"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            tag=$(gh release list --repo "$GITHUB_REPOSITORY" --json isLatest,tagName --jq '.[] | select(.isLatest) | .tagName')
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.release.outputs.tag || github.sha }}
 
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
 
       - name: Refresh device catalog
-        if: steps.release.outputs.tag != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: dotnet run scripts/UpdateDevices.cs -- "$WWWROOT/devices.json"
 
       - name: Refresh metadata schemas
-        if: steps.release.outputs.tag != ''
         run: |
           for name in device registers ios; do
             curl -sSf "https://harp-tech.org/draft-02/schema/$name.json" -o "$WWWROOT/schema/$name.json"
@@ -65,49 +48,37 @@ jobs:
 
       - name: Configure Pages
         id: pages
-        if: steps.release.outputs.tag != ''
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
 
-      - name: Compare with deployed data
+      # Scheduled runs only redeploy when the catalog or schemas differ from the live site.
+      - name: Compare with deployed site
         id: changes
-        if: steps.release.outputs.tag != ''
-        env:
-          BASE_URL: ${{ steps.pages.outputs.base_url }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          publish=true
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            publish=false
-            for file in version.txt devices.json schema/device.json schema/registers.json schema/ios.json; do
-              expected="$WWWROOT/$file"
-              if [[ "$file" == version.txt ]]; then
-                expected="$RUNNER_TEMP/version.txt"
-                printf '%s\n' "$RELEASE_TAG" > "$expected"
-              fi
-              if ! curl -fsS "$BASE_URL/$file" -o "$RUNNER_TEMP/deployed" ||
-                 ! cmp -s "$RUNNER_TEMP/deployed" "$expected"; then
-                publish=true
-                break
+          changed=true
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            changed=false
+            for file in devices.json schema/device.json schema/registers.json schema/ios.json; do
+              if ! curl -sSf "${{ steps.pages.outputs.base_url }}/$file" -o "$RUNNER_TEMP/deployed" ||
+                 ! cmp -s "$RUNNER_TEMP/deployed" "$WWWROOT/$file"; then
+                echo "$file changed"
+                changed=true
               fi
             done
           fi
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
       - name: Test
-        if: github.event_name != 'schedule' || steps.changes.outputs.publish == 'true'
+        if: steps.changes.outputs.changed == 'true'
         run: dotnet test --configuration Release
 
       - name: Publish
-        if: steps.changes.outputs.publish == 'true'
-        env:
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-        run: |
-          dotnet publish src/Harp.Toolkit.Web --configuration Release --output publish -p:ToolkitVersion="$RELEASE_TAG"
-          printf '%s\n' "$RELEASE_TAG" > publish/wwwroot/version.txt
+        if: steps.changes.outputs.changed == 'true'
+        run: dotnet publish src/Harp.Toolkit.Web --configuration Release --output publish
 
       # Pages may serve the site under a path (/<repository>/), and Jekyll would hide _framework.
       - name: Prepare site for GitHub Pages
-        if: steps.changes.outputs.publish == 'true'
+        if: steps.changes.outputs.changed == 'true'
         run: |
           sed -i 's|<base href="/" />|<base href="${{ steps.pages.outputs.base_path }}/" />|' publish/wwwroot/index.html
           touch publish/wwwroot/.nojekyll
@@ -115,16 +86,14 @@ jobs:
           cp publish/wwwroot/index.html publish/wwwroot/404.html
 
       - uses: actions/upload-pages-artifact@v3
-        if: steps.changes.outputs.publish == 'true'
+        if: steps.changes.outputs.changed == 'true' && github.event_name != 'pull_request'
         with:
           path: publish/wwwroot
 
   deploy:
-    if: needs.build.outputs.publish == 'true'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.changed == 'true'
     needs: build
     runs-on: ubuntu-latest
-    concurrency:
-      group: github-pages-deploy
     permissions:
       pages: write
       id-token: write
@@ -132,21 +101,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Confirm scheduled release is still current
-        id: current
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.build.outputs.tag }}
-        run: |
-          deploy=true
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            latest=$(gh release list --repo "$GITHUB_REPOSITORY" --json isLatest,tagName --jq '.[] | select(.isLatest) | .tagName')
-            if [[ "$latest" != "$RELEASE_TAG" ]]; then
-              deploy=false
-            fi
-          fi
-          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
-
       - id: deployment
-        if: steps.current.outputs.deploy == 'true'
         uses: actions/deploy-pages@v4
