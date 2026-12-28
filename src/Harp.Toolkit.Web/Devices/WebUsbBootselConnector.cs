@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using Bonsai.Harp;
 using Harp.Toolkit.Firmware.Pico;
-using Harp.WebUsb;
+using BFC.WebUsb;
 
 namespace Harp.Toolkit.Web.Devices;
 
@@ -20,7 +20,7 @@ namespace Harp.Toolkit.Web.Devices;
 /// the user picked none.
 /// </param>
 [SupportedOSPlatform("browser")]
-public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevice) : IBootselConnector
+public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevice) : IBootselConnector, IAsyncDisposable
 {
     const int VendorSpecificClass = 0xFF;
 
@@ -43,6 +43,7 @@ public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevi
     /// <inheritdoc/>
     public async Task PrepareAsync()
     {
+        await DisposeAsync();
         waiting = await GetBootselDevicesAsync();
     }
 
@@ -52,10 +53,25 @@ public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevi
         var stopwatch = Stopwatch.StartNew();
         do
         {
-            var candidates = (await GetBootselDevicesAsync())
-                .Where(device => !excludeWaiting || !waiting.Any(device.IsSameAs))
-                .ToList();
-            if (Select(candidates, serialNumber) is { } match)
+            var devices = await GetBootselDevicesAsync();
+            WebUsbDevice? match = null;
+            try
+            {
+                var candidates = devices
+                    .Where(device => !excludeWaiting || !waiting.Any(device.IsSameAs))
+                    .ToList();
+                match = Select(candidates, serialNumber);
+            }
+            finally
+            {
+                foreach (var device in devices)
+                {
+                    if (device != match)
+                        await DisposeDeviceAsync(device);
+                }
+            }
+
+            if (match is not null)
                 return await OpenAsync(match);
             await Task.Delay(PollInterval);
         }
@@ -76,7 +92,23 @@ public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevi
     public static async Task<WebUsbDevice[]> GetBootselDevicesAsync()
     {
         var devices = await UsbDevices.GetDevicesAsync();
-        return devices.Where(device => PicobootClient.GetModel(device.VendorId, device.ProductId) is not null).ToArray();
+        var matches = new List<WebUsbDevice>();
+        foreach (var device in devices)
+        {
+            if (PicobootClient.GetModel(device.VendorId, device.ProductId) is not null)
+                matches.Add(device);
+            else
+                await DisposeDeviceAsync(device);
+        }
+        return matches.ToArray();
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var device in waiting)
+            await DisposeDeviceAsync(device);
+        waiting = [];
     }
 
     static WebUsbDevice? Select(List<WebUsbDevice> candidates, string? serialNumber)
@@ -125,8 +157,13 @@ public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevi
 
     static async Task<IPicobootInterface> OpenAsync(WebUsbDevice device)
     {
-        var model = PicobootClient.GetModel(device.VendorId, device.ProductId)
-            ?? throw new HarpException("The selected device is not an RP2040 or RP2350 in BOOTSEL mode.");
+        var model = PicobootClient.GetModel(device.VendorId, device.ProductId);
+        if (model is null)
+        {
+            await DisposeDeviceAsync(device);
+            throw new HarpException("The selected device is not an RP2040 or RP2350 in BOOTSEL mode.");
+        }
+
         Console.WriteLine($"[picoboot] {model} {device.ProductName} (serial {device.SerialNumber ?? "none"})");
         try
         {
@@ -134,11 +171,11 @@ public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevi
             var picoboot = device.FindBulkInterface(VendorSpecificClass)
                 ?? throw new HarpException("The device in BOOTSEL mode has no PICOBOOT interface.");
             await StepAsync($"claim interface {picoboot.InterfaceNumber}", () => device.ClaimInterfaceAsync(picoboot.InterfaceNumber), OpenTimeout);
-            return new WebUsbPicobootInterface(device, picoboot, model);
+            return new WebUsbPicobootInterface(device, picoboot, model.Value);
         }
         catch (UsbAccessException ex)
         {
-            await device.CloseAsync();
+            await DisposeDeviceAsync(device);
             throw new BootselAccessException(
                 $"The browser cannot open the {model} boot interface of the device in BOOTSEL mode. {ex.Message}", ex);
         }
@@ -146,14 +183,23 @@ public sealed class WebUsbBootselConnector(Func<Task<WebUsbDevice?>> requestDevi
         {
             // A device the operating system gives the browser no access to can also leave the
             // request unanswered, so report it as an access failure.
-            await device.CloseAsync();
+            await DisposeDeviceAsync(device);
             throw new BootselAccessException(
                 $"The browser did not manage to open the {model} boot interface of the device in BOOTSEL mode. {ex.Message}", ex);
         }
         catch
         {
-            await device.CloseAsync();
+            await DisposeDeviceAsync(device);
             throw;
+        }
+    }
+
+    internal static async Task DisposeDeviceAsync(WebUsbDevice device)
+    {
+        try { await device.DisposeAsync().AsTask().WaitAsync(OpenTimeout); }
+        catch (Exception ex) when (ex is IOException or TimeoutException)
+        {
+            Console.WriteLine($"[picoboot] cleanup: {ex.Message}");
         }
     }
 }
@@ -214,6 +260,6 @@ public sealed class WebUsbPicobootInterface : IPicobootInterface
     {
         try { await device.ReleaseInterfaceAsync(endpoints.InterfaceNumber).WaitAsync(StepTimeout); }
         catch (Exception ex) when (ex is IOException or TimeoutException) { }
-        try { await device.CloseAsync().WaitAsync(StepTimeout); } catch (TimeoutException) { }
+        await WebUsbBootselConnector.DisposeDeviceAsync(device);
     }
 }

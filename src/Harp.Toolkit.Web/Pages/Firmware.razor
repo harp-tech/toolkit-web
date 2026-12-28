@@ -3,7 +3,7 @@
 @using Bonsai.Harp
 @using Harp.Toolkit.Firmware
 @using Harp.Toolkit.Firmware.Pico
-@using Harp.WebUsb
+@using BFC.WebUsb
 @using Microsoft.AspNetCore.Components.Forms
 @attribute [SupportedOSPlatform("browser")]
 @implements IDisposable
@@ -502,14 +502,17 @@
                         port => AtxmegaBootloader.UpdateFirmwareAsync(port, atxmega, force, reporter),
                         reconnectDelay: TimeSpan.FromSeconds(1));
                     break;
-                case PicoFirmwareFile pico when bootselMode:
-                    await PicoBootRom.UpdateFirmwareAsync(null, pico, forceUpdate: true, CreateConnector(), reporter);
-                    break;
                 case PicoFirmwareFile pico:
-                    await Session.RunExclusiveAsync(
-                        port => PicoBootRom.UpdateFirmwareAsync(port, pico, force, CreateConnector(), reporter),
-                        reconnectDelay: TimeSpan.FromSeconds(2),
-                        portMayMove: true);
+                    await using (var connector = new WebUsbBootselConnector(RequestBootselDeviceAsync))
+                    {
+                        if (bootselMode)
+                            await PicoBootRom.UpdateFirmwareAsync(null, pico, forceUpdate: true, connector, reporter);
+                        else
+                            await Session.RunExclusiveAsync(
+                                port => PicoBootRom.UpdateFirmwareAsync(port, pico, force, connector, reporter),
+                                reconnectDelay: TimeSpan.FromSeconds(2),
+                                portMayMove: true);
+                    }
                     break;
             }
 
@@ -551,8 +554,6 @@
         _ => "If the device stopped answering, it is waiting in its bootloader: try again, and choose \"Update it anyway\" if it cannot connect."
     };
 
-    WebUsbBootselConnector CreateConnector() => new(RequestBootselDeviceAsync);
-
     // Called by the connector when no device the page may open without asking appeared in BOOTSEL
     // mode. The browser shows its device chooser only in response to a click, so ask the user.
     async Task<WebUsbDevice?> RequestBootselDeviceAsync()
@@ -578,8 +579,8 @@
         try
         {
             var device = await UsbDevices.RequestDeviceAsync(WebUsbBootselConnector.Filters);
-            if (device is not null)
-                prompt.TrySetResult(device);
+            if (device is not null && !prompt.TrySetResult(device))
+                await WebUsbBootselConnector.DisposeDeviceAsync(device);
         }
         catch (Exception ex)
         {

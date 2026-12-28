@@ -3,8 +3,8 @@ using System.Net.Http.Json;
 using System.Runtime.Versioning;
 using Bonsai.Harp;
 using Harp.Toolkit.Web.Generation;
-using Harp.WebSerial;
-using Harp.WebUsb;
+using BFC.WebSerial;
+using BFC.WebUsb;
 
 namespace Harp.Toolkit.Web.Devices;
 

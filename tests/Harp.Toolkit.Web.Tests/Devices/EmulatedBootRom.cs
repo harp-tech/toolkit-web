@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using Harp.Toolkit.Web.Devices;
-using Harp.WebUsb;
+using BFC.WebUsb;
 
 namespace Harp.Toolkit.Web.Tests.Devices;
 

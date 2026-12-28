@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using Harp.WebSerial;
+using BFC.WebSerial;
 
 namespace Harp.Toolkit.Web.Devices;
 
@@ -13,9 +13,18 @@ namespace Harp.Toolkit.Web.Devices;
 [SupportedOSPlatform("browser")]
 public sealed class WebSerialDevicePort(WebSerialPort port) : IDevicePort
 {
+    const int HarpBaudRate = 1_000_000;
+
+    static readonly WebSerialOptions ProtocolOptions = new()
+    {
+        BaudRate = HarpBaudRate,
+        FlowControl = WebSerialFlowControl.Hardware,
+        BufferSize = 1_048_576
+    };
+
     static readonly WebSerialOptions BootloaderOptions = new()
     {
-        BaudRate = WebSerialOptions.HarpBaudRate,
+        BaudRate = HarpBaudRate,
         FlowControl = WebSerialFlowControl.None
     };
 
@@ -30,7 +39,7 @@ public sealed class WebSerialDevicePort(WebSerialPort port) : IDevicePort
         await Port.CloseAsync();
         if (mode == PortMode.Protocol)
         {
-            await Port.OpenAsync(WebSerialOptions.Harp);
+            await Port.OpenAsync(ProtocolOptions);
             await Port.SetSignalsAsync(dataTerminalReady: true);
         }
         else

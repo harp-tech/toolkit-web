@@ -122,7 +122,7 @@
         await Session.SelectPortAsync();
     }
 
-    static string Describe(Harp.WebSerial.WebSerialPort port) =>
+    static string Describe(BFC.WebSerial.WebSerialPort port) =>
         port.UsbVendorId is { } vendor ? $"USB {vendor:x4}:{port.UsbProductId:x4}" : "Serial port";
 
     string StateText => Session.State switch
